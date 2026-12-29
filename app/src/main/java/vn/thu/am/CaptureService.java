@@ -15,6 +15,7 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,13 +24,17 @@ import java.util.List;
 /**
  * Foreground Service giữ nguyên cơ chế thu âm đã chạy ổn định trên máy thật:
  * MediaProjection + AudioPlaybackCapture, 16 kHz mono PCM16.
+ * Bổ sung chọn mô hình (SenseVoice / Whisper Base), preset VAD và đồng hồ 00:00.
  */
 public class CaptureService extends Service {
+    public static final String EXTRA_ENGINE = "engine";
+    public static final String EXTRA_VAD_PRESET = "vad_preset";
+
     private static final int MAX_ENTRIES = 500;
     private static final String CHANNEL_ID = "thu";
 
     public static final List<SubtitleEntry> entries = Collections.synchronizedList(new ArrayList<>());
-    public static volatile String status = "Chưa thu. Bấm \"Bắt đầu\" rồi chọn màn hình/ứng dụng Cốc Cốc.";
+    public static volatile String status = "Chưa thu. Chọn mô hình, bấm \"Bắt đầu\" để đồng bộ với video.";
     public static volatile boolean isError = false;
     public static volatile boolean isRunning = false;
     public static volatile int dataVersion = 0;
@@ -39,6 +44,9 @@ public class CaptureService extends Service {
     public static volatile int droppedCount = 0;
     public static volatile long lastProcessMs = 0;
     public static volatile long avgProcessMs = 0;
+    public static volatile long sessionStartElapsedMs = 0L;
+    public static volatile String activeEngineLabel = SpeechPipeline.Engine.WHISPER_BASE.label;
+    public static volatile String activeVadLabel = SpeechPipeline.VadPreset.FAST_MOVIE.label;
 
     private volatile boolean running;
     private MediaProjection projection;
@@ -89,6 +97,11 @@ public class CaptureService extends Service {
             return START_NOT_STICKY;
         }
 
+        SpeechPipeline.Engine engine = parseEngine(intent.getStringExtra(EXTRA_ENGINE));
+        SpeechPipeline.VadPreset vadPreset = parseVad(intent.getStringExtra(EXTRA_VAD_PRESET));
+        activeEngineLabel = engine.label;
+        activeVadLabel = vadPreset.label;
+
         try {
             int resultCode = intent.getIntExtra("code", 0);
             Intent resultData = intent.getParcelableExtra("data");
@@ -130,7 +143,7 @@ public class CaptureService extends Service {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            int bufferBytes = Math.max(minBufBytes, SpeechPipeline.SAMPLE_RATE * 2); // >= 1 giây
+            int bufferBytes = Math.max(minBufBytes, SpeechPipeline.SAMPLE_RATE * 2);
 
             AudioRecord record = new AudioRecord.Builder()
                     .setAudioPlaybackCaptureConfig(config)
@@ -155,8 +168,9 @@ public class CaptureService extends Service {
             droppedCount = 0;
             lastProcessMs = 0;
             avgProcessMs = 0;
+            sessionStartElapsedMs = 0L;
 
-            captureThread = new Thread(() -> runCaptureAndAsr(record, nm), "CaptureAndVadThread");
+            captureThread = new Thread(() -> runCaptureAndAsr(record, nm, engine, vadPreset), "CaptureAndVadThread");
             captureThread.start();
         } catch (Throwable t) {
             setStatus("Lỗi khởi động thu âm: " + SpeechPipeline.safeMessage(t), true);
@@ -165,9 +179,30 @@ public class CaptureService extends Service {
         return START_NOT_STICKY;
     }
 
-    private void runCaptureAndAsr(AudioRecord record, NotificationManager nm) {
+    private SpeechPipeline.Engine parseEngine(String name) {
+        if (name != null) {
+            try {
+                return SpeechPipeline.Engine.valueOf(name);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        return SpeechPipeline.Engine.WHISPER_BASE;
+    }
+
+    private SpeechPipeline.VadPreset parseVad(String name) {
+        if (name != null) {
+            try {
+                return SpeechPipeline.VadPreset.valueOf(name);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        return SpeechPipeline.VadPreset.FAST_MOVIE;
+    }
+
+    private void runCaptureAndAsr(AudioRecord record, NotificationManager nm,
+                                  SpeechPipeline.Engine engine, SpeechPipeline.VadPreset vadPreset) {
         try {
-            pipeline = new SpeechPipeline(getAssets(), new SpeechPipeline.Listener() {
+            pipeline = new SpeechPipeline(getAssets(), engine, vadPreset, new SpeechPipeline.Listener() {
                 @Override
                 public void onStateChanged(String message, boolean error) {
                     setStatus(message, error);
@@ -186,7 +221,7 @@ public class CaptureService extends Service {
                     }
                     dataVersion++;
                     if (running) {
-                        nm.notify(1, note("Câu #" + entry.index + " (" + entry.processMs + " ms): " + entry.text));
+                        nm.notify(1, note("[" + entry.modelTag + "] #" + entry.index + " (" + entry.processMs + " ms): " + entry.text));
                     }
                 }
 
@@ -204,11 +239,15 @@ public class CaptureService extends Service {
                 return;
             }
 
-            record.startRecording();
-            setStatus("Đang nghe và nhận dạng tiếng Trung…", false);
-            nm.notify(1, note("Đang nghe và nhận dạng…"));
+            long startMs = SystemClock.elapsedRealtime();
+            sessionStartElapsedMs = startMs;
+            pipeline.setSessionStartElapsedMs(startMs);
 
-            short[] frame = new short[SpeechPipeline.VAD_WINDOW_SIZE]; // 512 mẫu = 32 ms
+            record.startRecording();
+            setStatus("Đang nghe · " + engine.label + " · VAD " + vadPreset.label, false);
+            nm.notify(1, note("Đang nghe bằng " + engine.label + "…"));
+
+            short[] frame = new short[SpeechPipeline.VAD_WINDOW_SIZE];
             long lastNotifyMs = 0;
             int peakInWindow = 0;
 
@@ -259,6 +298,7 @@ public class CaptureService extends Service {
             }
             running = false;
             isRunning = false;
+            sessionStartElapsedMs = 0L;
             if (!isError) {
                 setStatus("Đã dừng. Tổng số câu: " + entries.size(), false);
             }

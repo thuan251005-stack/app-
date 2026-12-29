@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -28,16 +29,16 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Giao diện Chặng 1 (tiếng Việt):
- * - Nút Bắt đầu / Dừng / Xóa
- * - Thanh trạng thái + thống kê (mức tiếng, hàng đợi, bỏ qua, thời gian xử lý)
- * - Danh sách chữ Hán tự cuộn (kèm độ dài đoạn & thời gian xử lý từng câu)
+ * Giao diện Chặng 1 (bản tinh chỉnh & so sánh):
+ * - Chọn mô hình: SenseVoice int8 / Whisper Base int8
+ * - Chọn chế độ cắt câu VAD: Phim / nói nhanh (max 8s) / Bình thường (max 12s)
+ * - Đồng hồ 00:00 tính từ lúc bắt đầu thu để dễ đồng bộ với phim
+ * - Danh sách chữ Hán tự cuộn kèm nhãn mô hình (SV/WH) và thời gian xử lý từng câu
  */
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 1;
     private static final int REQ_MEDIA_PROJECTION = 2;
 
-    // Bảng màu lấy cảm hứng từ HanziiTube HTML
     private static final int COLOR_BG = Color.parseColor("#F5F5F2");
     private static final int COLOR_SURFACE = Color.parseColor("#FFFFFF");
     private static final int COLOR_INK = Color.parseColor("#1C2A2E");
@@ -47,10 +48,18 @@ public class MainActivity extends Activity {
     private static final int COLOR_SEAL_SOFT = Color.parseColor("#F9E9E7");
     private static final int COLOR_JADE = Color.parseColor("#1F7A68");
     private static final int COLOR_JADE_SOFT = Color.parseColor("#E6F1EE");
+    private static final int COLOR_PILL_OFF = Color.parseColor("#ECEEEA");
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<SubtitleEntry> displayList = new ArrayList<>();
 
+    private SpeechPipeline.Engine selectedEngine = SpeechPipeline.Engine.WHISPER_BASE;
+    private SpeechPipeline.VadPreset selectedVad = SpeechPipeline.VadPreset.FAST_MOVIE;
+
+    private Button engineSvBtn;
+    private Button engineWhBtn;
+    private Button vadFastBtn;
+    private Button vadNormalBtn;
     private Button startBtn;
     private Button stopBtn;
     private Button clearBtn;
@@ -84,7 +93,7 @@ public class MainActivity extends Activity {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setBackgroundColor(COLOR_SURFACE);
-        topBar.setPadding(dp(16), dp(12), dp(16), dp(12));
+        topBar.setPadding(dp(16), dp(10), dp(16), dp(10));
 
         TextView badge = new TextView(this);
         badge.setText("汉");
@@ -93,7 +102,7 @@ public class MainActivity extends Activity {
         badge.setTypeface(Typeface.DEFAULT_BOLD);
         badge.setGravity(Gravity.CENTER);
         badge.setBackground(roundRect(COLOR_SEAL, dp(8), 0, 0));
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(34), dp(34));
         badgeLp.rightMargin = dp(10);
         topBar.addView(badge, badgeLp);
 
@@ -102,12 +111,12 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("Phụ đề tiếng Trung");
         title.setTextColor(COLOR_INK);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         TextView subtitle = new TextView(this);
-        subtitle.setText("Chặng 1 · Silero VAD + SenseVoice (trên máy)");
+        subtitle.setText("Chặng 1 · So sánh SenseVoice & Whisper Base");
         subtitle.setTextColor(COLOR_MUTED);
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         titleCol.addView(title);
         titleCol.addView(subtitle);
         topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -117,16 +126,65 @@ public class MainActivity extends Activity {
         divider.setBackgroundColor(COLOR_LINE);
         root.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
-        // Khu vực nút điều khiển & trạng thái
+        // Khu vực điều khiển
         LinearLayout controlCard = new LinearLayout(this);
         controlCard.setOrientation(LinearLayout.VERTICAL);
         controlCard.setBackground(roundRect(COLOR_SURFACE, dp(14), dp(1), COLOR_LINE));
-        controlCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+        controlCard.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardLp.setMargins(dp(12), dp(12), dp(12), dp(8));
+        cardLp.setMargins(dp(12), dp(10), dp(12), dp(6));
 
+        // Hàng chọn mô hình
+        LinearLayout engineRow = new LinearLayout(this);
+        engineRow.setOrientation(LinearLayout.HORIZONTAL);
+        engineRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView engineLbl = makeSmallLabel("Mô hình:");
+        engineRow.addView(engineLbl, new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        engineSvBtn = makeChip("SenseVoice (nhanh)", v -> {
+            selectedEngine = SpeechPipeline.Engine.SENSE_VOICE;
+            updateSelectorStyles();
+        });
+        LinearLayout.LayoutParams e1Lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        e1Lp.rightMargin = dp(6);
+        engineRow.addView(engineSvBtn, e1Lp);
+
+        engineWhBtn = makeChip("Whisper Base", v -> {
+            selectedEngine = SpeechPipeline.Engine.WHISPER_BASE;
+            updateSelectorStyles();
+        });
+        engineRow.addView(engineWhBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        controlCard.addView(engineRow);
+
+        // Hàng chọn preset VAD
+        LinearLayout vadRow = new LinearLayout(this);
+        vadRow.setOrientation(LinearLayout.HORIZONTAL);
+        vadRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams vrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vrLp.topMargin = dp(6);
+        TextView vadLbl = makeSmallLabel("Cắt câu:");
+        vadRow.addView(vadLbl, new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        vadFastBtn = makeChip("Phim nhanh (≤8s)", v -> {
+            selectedVad = SpeechPipeline.VadPreset.FAST_MOVIE;
+            updateSelectorStyles();
+        });
+        LinearLayout.LayoutParams v1Lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        v1Lp.rightMargin = dp(6);
+        vadRow.addView(vadFastBtn, v1Lp);
+
+        vadNormalBtn = makeChip("Bình thường (≤12s)", v -> {
+            selectedVad = SpeechPipeline.VadPreset.NORMAL;
+            updateSelectorStyles();
+        });
+        vadRow.addView(vadNormalBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        controlCard.addView(vadRow, vrLp);
+
+        // Hàng nút Bắt đầu / Dừng / Xóa
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = dp(10);
 
         startBtn = new Button(this);
         startBtn.setText("Bắt đầu");
@@ -135,7 +193,7 @@ public class MainActivity extends Activity {
         startBtn.setTypeface(Typeface.DEFAULT_BOLD);
         startBtn.setBackground(roundRect(COLOR_SEAL, dp(10), 0, 0));
         startBtn.setOnClickListener(v -> onStartClicked());
-        LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(44), 1.3f);
+        LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(42), 1.3f);
         b1Lp.rightMargin = dp(8);
         btnRow.addView(startBtn, b1Lp);
 
@@ -144,9 +202,9 @@ public class MainActivity extends Activity {
         stopBtn.setAllCaps(false);
         stopBtn.setTextColor(COLOR_INK);
         stopBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        stopBtn.setBackground(roundRect(Color.parseColor("#ECEEEA"), dp(10), 0, 0));
+        stopBtn.setBackground(roundRect(COLOR_PILL_OFF, dp(10), 0, 0));
         stopBtn.setOnClickListener(v -> stopService(new Intent(this, CaptureService.class)));
-        LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
         b2Lp.rightMargin = dp(8);
         btnRow.addView(stopBtn, b2Lp);
 
@@ -161,34 +219,34 @@ public class MainActivity extends Activity {
             userScrolledUp = false;
             refreshUi();
         });
-        btnRow.addView(clearBtn, new LinearLayout.LayoutParams(0, dp(44), 0.7f));
-        controlCard.addView(btnRow);
+        btnRow.addView(clearBtn, new LinearLayout.LayoutParams(0, dp(42), 0.7f));
+        controlCard.addView(btnRow, brLp);
 
         statusView = new TextView(this);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         statusView.setTextColor(COLOR_INK);
-        statusView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        statusView.setPadding(dp(10), dp(7), dp(10), dp(7));
         statusView.setBackground(roundRect(Color.parseColor("#EEF1EE"), dp(10), 0, 0));
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.topMargin = dp(10);
+        stLp.topMargin = dp(8);
         controlCard.addView(statusView, stLp);
 
         statsView = new TextView(this);
-        statsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        statsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         statsView.setTextColor(COLOR_MUTED);
         LinearLayout.LayoutParams statsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        statsLp.topMargin = dp(6);
+        statsLp.topMargin = dp(5);
         controlCard.addView(statsView, statsLp);
 
         root.addView(controlCard, cardLp);
 
         // Danh sách câu chữ Hán
         emptyView = new TextView(this);
-        emptyView.setText("Chưa có câu nào.\nBấm \"Bắt đầu\" để thu tiếng từ Cốc Cốc và hiện chữ Hán tại đây.");
+        emptyView.setText("Chưa có câu nào.\nApp không tự ghi âm khi mở — chọn mô hình rồi bấm \"Bắt đầu\" để đồng bộ với video.");
         emptyView.setTextColor(COLOR_MUTED);
-        emptyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        emptyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         emptyView.setGravity(Gravity.CENTER);
-        emptyView.setPadding(dp(24), dp(32), dp(24), dp(32));
+        emptyView.setPadding(dp(24), dp(28), dp(24), dp(28));
         root.addView(emptyView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         listView = new ListView(this);
@@ -217,7 +275,49 @@ public class MainActivity extends Activity {
         root.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
+        updateSelectorStyles();
         refreshUi();
+    }
+
+    private TextView makeSmallLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextColor(COLOR_MUTED);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    private Button makeChip(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        b.setPadding(dp(6), 0, dp(6), 0);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void updateSelectorStyles() {
+        boolean running = CaptureService.isRunning;
+        styleChip(engineSvBtn, selectedEngine == SpeechPipeline.Engine.SENSE_VOICE, !running);
+        styleChip(engineWhBtn, selectedEngine == SpeechPipeline.Engine.WHISPER_BASE, !running);
+        styleChip(vadFastBtn, selectedVad == SpeechPipeline.VadPreset.FAST_MOVIE, !running);
+        styleChip(vadNormalBtn, selectedVad == SpeechPipeline.VadPreset.NORMAL, !running);
+    }
+
+    private void styleChip(Button b, boolean selected, boolean enabled) {
+        b.setEnabled(enabled);
+        b.setAlpha(enabled ? 1f : 0.6f);
+        if (selected) {
+            b.setBackground(roundRect(COLOR_INK, dp(8), 0, 0));
+            b.setTextColor(Color.WHITE);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+            b.setBackground(roundRect(COLOR_PILL_OFF, dp(8), 0, 0));
+            b.setTextColor(COLOR_INK);
+            b.setTypeface(Typeface.DEFAULT);
+        }
     }
 
     private void onStartClicked() {
@@ -266,7 +366,9 @@ public class MainActivity extends Activity {
                 try {
                     startForegroundService(new Intent(this, CaptureService.class)
                             .putExtra("code", result)
-                            .putExtra("data", data));
+                            .putExtra("data", data)
+                            .putExtra(CaptureService.EXTRA_ENGINE, selectedEngine.name())
+                            .putExtra(CaptureService.EXTRA_VAD_PRESET, selectedVad.name()));
                 } catch (Throwable t) {
                     CaptureService.status = "Lỗi khởi chạy dịch vụ thu âm: " + SpeechPipeline.safeMessage(t);
                     CaptureService.isError = true;
@@ -285,6 +387,7 @@ public class MainActivity extends Activity {
         startBtn.setAlpha(running ? 0.55f : 1f);
         stopBtn.setEnabled(running);
         stopBtn.setAlpha(running ? 1f : 0.55f);
+        updateSelectorStyles();
 
         statusView.setText(CaptureService.status);
         if (CaptureService.isError) {
@@ -298,8 +401,13 @@ public class MainActivity extends Activity {
             statusView.setTextColor(COLOR_INK);
         }
 
+        String elapsed = (running && CaptureService.sessionStartElapsedMs > 0)
+                ? SpeechPipeline.formatElapsed(SystemClock.elapsedRealtime() - CaptureService.sessionStartElapsedMs)
+                : "00:00";
+
         String stats = String.format(Locale.getDefault(),
-                "Số câu: %d  ·  Mức tiếng: %d  ·  Hàng đợi: %d  ·  Bỏ qua: %d  ·  Xử lý cuối: %d ms (TB %d ms)",
+                "Giờ: %s  ·  Câu: %d  ·  Mức: %d  ·  Chờ: %d  ·  Bỏ: %d  ·  Xử lý: %d ms (TB %d ms)",
+                elapsed,
                 CaptureService.entries.size(),
                 CaptureService.lastPeak,
                 CaptureService.queueSize,
@@ -373,7 +481,7 @@ public class MainActivity extends Activity {
                 LinearLayout card = new LinearLayout(MainActivity.this);
                 card.setOrientation(LinearLayout.VERTICAL);
                 card.setBackground(roundRect(COLOR_SURFACE, dp(12), dp(1), COLOR_LINE));
-                card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                card.setPadding(dp(14), dp(11), dp(14), dp(11));
 
                 TextView meta = new TextView(MainActivity.this);
                 meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -400,8 +508,8 @@ public class MainActivity extends Activity {
 
             SubtitleEntry e = getItem(position);
             h.meta.setText(String.format(Locale.getDefault(),
-                    "#%d  ·  %s  ·  dài %.1fs  ·  xử lý %d ms",
-                    e.index, e.timeLabel, e.durationSec, e.processMs));
+                    "[%s] #%d  ·  %s  ·  dài %.1fs  ·  xử lý %d ms",
+                    e.modelTag, e.index, e.elapsedLabel, e.durationSec, e.processMs));
             h.hanzi.setText(e.text);
             return convertView;
         }
