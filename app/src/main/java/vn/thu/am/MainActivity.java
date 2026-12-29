@@ -2,104 +2,80 @@ package vn.thu.am;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
 import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.widget.ListView;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Giao diện Chặng 2 (tối ưu chia đôi màn hình dọc/ngang & xoay máy trên Xiaomi Poco Pad):
- * - Chỉ giữ SenseVoice int8 + Silero VAD (2 chế độ Phim nhanh <=8s / Bình thường <=12s)
- * - Hiển thị Chữ Hán + Pinyin có dấu + Dịch Trung->Việt offline (ML Kit)
- * - Nút "✨ Gemini" trên từng câu để dịch lại bằng Gemini API (key tự nhập trong Cài đặt)
- * - Nút "Xuất" để trích file phụ đề .srt hoặc .txt
+ * Giao diện Chặng 1 (bản tinh chỉnh & so sánh):
+ * - Chọn mô hình: SenseVoice int8 / Whisper Base int8
+ * - Chọn chế độ cắt câu VAD: Phim / nói nhanh (max 8s) / Bình thường (max 12s)
+ * - Đồng hồ 00:00 tính từ lúc bắt đầu thu để dễ đồng bộ với phim
+ * - Danh sách chữ Hán tự cuộn kèm nhãn mô hình (SV/WH) và thời gian xử lý từng câu
  */
 public class MainActivity extends Activity {
-    private static final int REQ_RECORD_AUDIO = 1;
-    private static final int REQ_POST_NOTIF = 2;
-    private static final int REQ_PROJECTION = 3;
-    private static final int REQ_EXPORT_DOC = 4;
+    private static final int REQ_PERMISSIONS = 1;
+    private static final int REQ_MEDIA_PROJECTION = 2;
 
-    private static final String PREFS_NAME = "chang2_prefs";
-    private static final String PREF_VAD_PRESET = "vad_preset";
-    private static final String PREF_GEMINI_KEY = "gemini_api_key";
-    private static final String PREF_GEMINI_MODEL = "gemini_model";
-    private static final String PREF_SHOW_PINYIN = "show_pinyin";
-    private static final String PREF_SHOW_TRANS = "show_translation";
-
-    // Bảng màu thống nhất với bản Chặng 1
-    private static final int COLOR_BG = Color.parseColor("#F6F7F4");
-    private static final int COLOR_CARD = Color.parseColor("#FFFFFF");
-    private static final int COLOR_CARD_BORDER = Color.parseColor("#E3E6E0");
-    private static final int COLOR_PRIMARY = Color.parseColor("#B92D1D");
-    private static final int COLOR_CHIP_ACTIVE = Color.parseColor("#1E2E2B");
-    private static final int COLOR_CHIP_INACTIVE = Color.parseColor("#EDF0EB");
-    private static final int COLOR_TEXT_MAIN = Color.parseColor("#111827");
-    private static final int COLOR_TEXT_SUB = Color.parseColor("#5B6460");
-    private static final int COLOR_PINYIN = Color.parseColor("#0F766E");
-    private static final int COLOR_TRANS = Color.parseColor("#374151");
-    private static final int COLOR_ERROR = Color.parseColor("#B91C1C");
-    private static final int COLOR_GEMINI_BG = Color.parseColor("#EEF2FF");
-    private static final int COLOR_GEMINI_TEXT = Color.parseColor("#3730A3");
+    private static final int COLOR_BG = Color.parseColor("#F5F5F2");
+    private static final int COLOR_SURFACE = Color.parseColor("#FFFFFF");
+    private static final int COLOR_INK = Color.parseColor("#1C2A2E");
+    private static final int COLOR_MUTED = Color.parseColor("#667579");
+    private static final int COLOR_LINE = Color.parseColor("#E3E6E2");
+    private static final int COLOR_SEAL = Color.parseColor("#B5322B");
+    private static final int COLOR_SEAL_SOFT = Color.parseColor("#F9E9E7");
+    private static final int COLOR_JADE = Color.parseColor("#1F7A68");
+    private static final int COLOR_JADE_SOFT = Color.parseColor("#E6F1EE");
+    private static final int COLOR_PILL_OFF = Color.parseColor("#ECEEEA");
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private SharedPreferences prefs;
+    private final List<SubtitleEntry> displayList = new ArrayList<>();
 
+    private SpeechPipeline.Engine selectedEngine = SpeechPipeline.Engine.WHISPER_BASE;
     private SpeechPipeline.VadPreset selectedVad = SpeechPipeline.VadPreset.FAST_MOVIE;
-    private boolean showPinyin = true;
-    private boolean showTranslation = true;
-    private String pendingExportContent = "";
 
+    private Button engineSvBtn;
+    private Button engineWhBtn;
+    private Button vadFastBtn;
+    private Button vadNormalBtn;
+    private Button startBtn;
+    private Button stopBtn;
+    private Button clearBtn;
     private TextView statusView;
-    private TextView translateStatusView;
     private TextView statsView;
-    private Button btnStart;
-    private Button btnStop;
-    private Button btnExport;
-    private Button btnClear;
-    private Button btnVadFast;
-    private Button btnVadNormal;
-    private ScrollView scrollView;
-    private LinearLayout listContainer;
-    private TextView emptyHintView;
+    private TextView emptyView;
+    private ListView listView;
+    private SubtitleAdapter adapter;
 
     private int lastRenderedVersion = -1;
-    private boolean lastRunningState = false;
     private boolean userScrolledUp = false;
 
     private final Runnable refreshTask = new Runnable() {
         @Override
         public void run() {
-            updateUi();
+            refreshUi();
             handler.postDelayed(this, 350);
         }
     };
@@ -107,12 +83,354 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        loadPrefs();
 
-        buildUi();
-        requestNotifIfNeeded();
-        updateUi();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+
+        // Thanh tiêu đề
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(COLOR_SURFACE);
+        topBar.setPadding(dp(16), dp(10), dp(16), dp(10));
+
+        TextView badge = new TextView(this);
+        badge.setText("汉");
+        badge.setTextColor(Color.WHITE);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(roundRect(COLOR_SEAL, dp(8), 0, 0));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        badgeLp.rightMargin = dp(10);
+        topBar.addView(badge, badgeLp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Phụ đề tiếng Trung");
+        title.setTextColor(COLOR_INK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Chặng 1 · So sánh SenseVoice & Whisper Base");
+        subtitle.setTextColor(COLOR_MUTED);
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        titleCol.addView(title);
+        titleCol.addView(subtitle);
+        topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(COLOR_LINE);
+        root.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        // Khu vực điều khiển
+        LinearLayout controlCard = new LinearLayout(this);
+        controlCard.setOrientation(LinearLayout.VERTICAL);
+        controlCard.setBackground(roundRect(COLOR_SURFACE, dp(14), dp(1), COLOR_LINE));
+        controlCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(dp(12), dp(10), dp(12), dp(6));
+
+        // Hàng chọn mô hình
+        LinearLayout engineRow = new LinearLayout(this);
+        engineRow.setOrientation(LinearLayout.HORIZONTAL);
+        engineRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView engineLbl = makeSmallLabel("Mô hình:");
+        engineRow.addView(engineLbl, new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        engineSvBtn = makeChip("SenseVoice (nhanh)", v -> {
+            selectedEngine = SpeechPipeline.Engine.SENSE_VOICE;
+            updateSelectorStyles();
+        });
+        LinearLayout.LayoutParams e1Lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        e1Lp.rightMargin = dp(6);
+        engineRow.addView(engineSvBtn, e1Lp);
+
+        engineWhBtn = makeChip("Whisper Base", v -> {
+            selectedEngine = SpeechPipeline.Engine.WHISPER_BASE;
+            updateSelectorStyles();
+        });
+        engineRow.addView(engineWhBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        controlCard.addView(engineRow);
+
+        // Hàng chọn preset VAD
+        LinearLayout vadRow = new LinearLayout(this);
+        vadRow.setOrientation(LinearLayout.HORIZONTAL);
+        vadRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams vrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vrLp.topMargin = dp(6);
+        TextView vadLbl = makeSmallLabel("Cắt câu:");
+        vadRow.addView(vadLbl, new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        vadFastBtn = makeChip("Phim nhanh (≤8s)", v -> {
+            selectedVad = SpeechPipeline.VadPreset.FAST_MOVIE;
+            updateSelectorStyles();
+        });
+        LinearLayout.LayoutParams v1Lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        v1Lp.rightMargin = dp(6);
+        vadRow.addView(vadFastBtn, v1Lp);
+
+        vadNormalBtn = makeChip("Bình thường (≤12s)", v -> {
+            selectedVad = SpeechPipeline.VadPreset.NORMAL;
+            updateSelectorStyles();
+        });
+        vadRow.addView(vadNormalBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        controlCard.addView(vadRow, vrLp);
+
+        // Hàng nút Bắt đầu / Dừng / Xóa
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = dp(10);
+
+        startBtn = new Button(this);
+        startBtn.setText("Bắt đầu");
+        startBtn.setAllCaps(false);
+        startBtn.setTextColor(Color.WHITE);
+        startBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        startBtn.setBackground(roundRect(COLOR_SEAL, dp(10), 0, 0));
+        startBtn.setOnClickListener(v -> onStartClicked());
+        LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(42), 1.3f);
+        b1Lp.rightMargin = dp(8);
+        btnRow.addView(startBtn, b1Lp);
+
+        stopBtn = new Button(this);
+        stopBtn.setText("Dừng");
+        stopBtn.setAllCaps(false);
+        stopBtn.setTextColor(COLOR_INK);
+        stopBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        stopBtn.setBackground(roundRect(COLOR_PILL_OFF, dp(10), 0, 0));
+        stopBtn.setOnClickListener(v -> stopService(new Intent(this, CaptureService.class)));
+        LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        b2Lp.rightMargin = dp(8);
+        btnRow.addView(stopBtn, b2Lp);
+
+        clearBtn = new Button(this);
+        clearBtn.setText("Xóa");
+        clearBtn.setAllCaps(false);
+        clearBtn.setTextColor(COLOR_JADE);
+        clearBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        clearBtn.setBackground(roundRect(COLOR_JADE_SOFT, dp(10), 0, 0));
+        clearBtn.setOnClickListener(v -> {
+            CaptureService.clearEntries();
+            userScrolledUp = false;
+            refreshUi();
+        });
+        btnRow.addView(clearBtn, new LinearLayout.LayoutParams(0, dp(42), 0.7f));
+        controlCard.addView(btnRow, brLp);
+
+        statusView = new TextView(this);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        statusView.setTextColor(COLOR_INK);
+        statusView.setPadding(dp(10), dp(7), dp(10), dp(7));
+        statusView.setBackground(roundRect(Color.parseColor("#EEF1EE"), dp(10), 0, 0));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = dp(8);
+        controlCard.addView(statusView, stLp);
+
+        statsView = new TextView(this);
+        statsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        statsView.setTextColor(COLOR_MUTED);
+        LinearLayout.LayoutParams statsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        statsLp.topMargin = dp(5);
+        controlCard.addView(statsView, statsLp);
+
+        root.addView(controlCard, cardLp);
+
+        // Danh sách câu chữ Hán
+        emptyView = new TextView(this);
+        emptyView.setText("Chưa có câu nào.\nApp không tự ghi âm khi mở — chọn mô hình rồi bấm \"Bắt đầu\" để đồng bộ với video.");
+        emptyView.setTextColor(COLOR_MUTED);
+        emptyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setPadding(dp(24), dp(28), dp(24), dp(28));
+        root.addView(emptyView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        listView = new ListView(this);
+        listView.setDivider(null);
+        listView.setDividerHeight(dp(8));
+        listView.setPadding(dp(12), dp(4), dp(12), dp(16));
+        listView.setClipToPadding(false);
+        adapter = new SubtitleAdapter();
+        listView.setAdapter(adapter);
+        listView.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(AbsListView view, int scrollState) {
+                if (scrollState == SCROLL_STATE_TOUCH_SCROLL) {
+                    int last = view.getLastVisiblePosition();
+                    userScrolledUp = last < adapter.getCount() - 2;
+                }
+            }
+
+            @Override
+            public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
+                if (totalItemCount > 0 && firstVisibleItem + visibleItemCount >= totalItemCount - 1) {
+                    userScrolledUp = false;
+                }
+            }
+        });
+        root.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        setContentView(root);
+        updateSelectorStyles();
+        refreshUi();
+    }
+
+    private TextView makeSmallLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextColor(COLOR_MUTED);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    private Button makeChip(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        b.setPadding(dp(6), 0, dp(6), 0);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void updateSelectorStyles() {
+        boolean running = CaptureService.isRunning;
+        styleChip(engineSvBtn, selectedEngine == SpeechPipeline.Engine.SENSE_VOICE, !running);
+        styleChip(engineWhBtn, selectedEngine == SpeechPipeline.Engine.WHISPER_BASE, !running);
+        styleChip(vadFastBtn, selectedVad == SpeechPipeline.VadPreset.FAST_MOVIE, !running);
+        styleChip(vadNormalBtn, selectedVad == SpeechPipeline.VadPreset.NORMAL, !running);
+    }
+
+    private void styleChip(Button b, boolean selected, boolean enabled) {
+        b.setEnabled(enabled);
+        b.setAlpha(enabled ? 1f : 0.6f);
+        if (selected) {
+            b.setBackground(roundRect(COLOR_INK, dp(8), 0, 0));
+            b.setTextColor(Color.WHITE);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+            b.setBackground(roundRect(COLOR_PILL_OFF, dp(8), 0, 0));
+            b.setTextColor(COLOR_INK);
+            b.setTypeface(Typeface.DEFAULT);
+        }
+    }
+
+    private void onStartClicked() {
+        List<String> perms = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (!perms.isEmpty()) {
+            requestPermissions(perms.toArray(new String[0]), REQ_PERMISSIONS);
+        } else {
+            requestMediaProjection();
+        }
+    }
+
+    private void requestMediaProjection() {
+        try {
+            MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
+            startActivityForResult(m.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+        } catch (Throwable t) {
+            CaptureService.status = "Lỗi mở hộp thoại cấp quyền thu âm: " + SpeechPipeline.safeMessage(t);
+            CaptureService.isError = true;
+            refreshUi();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        if (code != REQ_PERMISSIONS) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            CaptureService.status = "Bạn cần cho phép quyền ghi âm để thu tiếng phát ra từ Cốc Cốc.";
+            CaptureService.isError = true;
+            refreshUi();
+            return;
+        }
+        requestMediaProjection();
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        if (code == REQ_MEDIA_PROJECTION) {
+            if (result == RESULT_OK && data != null) {
+                try {
+                    startForegroundService(new Intent(this, CaptureService.class)
+                            .putExtra("code", result)
+                            .putExtra("data", data)
+                            .putExtra(CaptureService.EXTRA_ENGINE, selectedEngine.name())
+                            .putExtra(CaptureService.EXTRA_VAD_PRESET, selectedVad.name()));
+                } catch (Throwable t) {
+                    CaptureService.status = "Lỗi khởi chạy dịch vụ thu âm: " + SpeechPipeline.safeMessage(t);
+                    CaptureService.isError = true;
+                }
+            } else {
+                CaptureService.status = "Bạn đã hủy cấp quyền thu âm màn hình.";
+                CaptureService.isError = false;
+            }
+            refreshUi();
+        }
+    }
+
+    private void refreshUi() {
+        boolean running = CaptureService.isRunning;
+        startBtn.setEnabled(!running);
+        startBtn.setAlpha(running ? 0.55f : 1f);
+        stopBtn.setEnabled(running);
+        stopBtn.setAlpha(running ? 1f : 0.55f);
+        updateSelectorStyles();
+
+        statusView.setText(CaptureService.status);
+        if (CaptureService.isError) {
+            statusView.setBackground(roundRect(COLOR_SEAL_SOFT, dp(10), 0, 0));
+            statusView.setTextColor(COLOR_SEAL);
+        } else if (running) {
+            statusView.setBackground(roundRect(COLOR_JADE_SOFT, dp(10), 0, 0));
+            statusView.setTextColor(COLOR_JADE);
+        } else {
+            statusView.setBackground(roundRect(Color.parseColor("#EEF1EE"), dp(10), 0, 0));
+            statusView.setTextColor(COLOR_INK);
+        }
+
+        String elapsed = (running && CaptureService.sessionStartElapsedMs > 0)
+                ? SpeechPipeline.formatElapsed(SystemClock.elapsedRealtime() - CaptureService.sessionStartElapsedMs)
+                : "00:00";
+
+        String stats = String.format(Locale.getDefault(),
+                "Giờ: %s  ·  Câu: %d  ·  Mức: %d  ·  Chờ: %d  ·  Bỏ: %d  ·  Xử lý: %d ms (TB %d ms)",
+                elapsed,
+                CaptureService.entries.size(),
+                CaptureService.lastPeak,
+                CaptureService.queueSize,
+                CaptureService.droppedCount,
+                CaptureService.lastProcessMs,
+                CaptureService.avgProcessMs);
+        statsView.setText(stats);
+
+        int ver = CaptureService.dataVersion;
+        if (ver != lastRenderedVersion) {
+            lastRenderedVersion = ver;
+            displayList.clear();
+            synchronized (CaptureService.entries) {
+                displayList.addAll(CaptureService.entries);
+            }
+            adapter.notifyDataSetChanged();
+            emptyView.setVisibility(displayList.isEmpty() ? View.VISIBLE : View.GONE);
+            listView.setVisibility(displayList.isEmpty() ? View.GONE : View.VISIBLE);
+
+            if (!displayList.isEmpty() && !userScrolledUp) {
+                listView.post(() -> listView.setSelection(adapter.getCount() - 1));
+            }
+        }
     }
 
     @Override
@@ -123,576 +441,87 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        handler.removeCallbacks(refreshTask);
         super.onPause();
+        handler.removeCallbacks(refreshTask);
     }
 
-    private void loadPrefs() {
-        String vadName = prefs.getString(PREF_VAD_PRESET, SpeechPipeline.VadPreset.FAST_MOVIE.name());
-        try {
-            selectedVad = SpeechPipeline.VadPreset.valueOf(vadName);
-        } catch (IllegalArgumentException e) {
-            selectedVad = SpeechPipeline.VadPreset.FAST_MOVIE;
-        }
-        showPinyin = prefs.getBoolean(PREF_SHOW_PINYIN, true);
-        showTranslation = prefs.getBoolean(PREF_SHOW_TRANS, true);
-    }
-
-    private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(COLOR_BG);
-        int pad = dp(12);
-        root.setPadding(pad, dp(10), pad, dp(8));
-
-        // 1. Header
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, 0, 0, dp(8));
-
-        TextView badge = new TextView(this);
-        badge.setText("汉");
-        badge.setTextColor(Color.WHITE);
-        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        badge.setTypeface(Typeface.DEFAULT_BOLD);
-        badge.setGravity(Gravity.CENTER);
-        badge.setBackground(roundBg(COLOR_PRIMARY, 8, 0));
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(32), dp(32));
-        badgeLp.rightMargin = dp(10);
-        header.addView(badge, badgeLp);
-
-        LinearLayout titleBox = new LinearLayout(this);
-        titleBox.setOrientation(LinearLayout.VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("Phụ đề tiếng Trung");
-        title.setTextColor(COLOR_TEXT_MAIN);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        titleBox.addView(title);
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Chặng 2 · SenseVoice · Pinyin · Edge");
-        subtitle.setTextColor(COLOR_TEXT_SUB);
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        titleBox.addView(subtitle);
-        header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button btnSettings = makeCompactButton("Cài đặt", COLOR_CHIP_INACTIVE, COLOR_TEXT_MAIN);
-        btnSettings.setOnClickListener(v -> showSettingsDialog());
-        header.addView(btnSettings, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)));
-
-        root.addView(header);
-
-        // 2. Hàng chọn chế độ cắt câu (VAD)
-        LinearLayout vadRow = new LinearLayout(this);
-        vadRow.setOrientation(LinearLayout.HORIZONTAL);
-        vadRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams vadRowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        vadRowLp.bottomMargin = dp(8);
-
-        TextView vadLabel = new TextView(this);
-        vadLabel.setText("Cắt câu:");
-        vadLabel.setTextColor(COLOR_TEXT_SUB);
-        vadLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(dp(58), LinearLayout.LayoutParams.WRAP_CONTENT);
-        vadRow.addView(vadLabel, lblLp);
-
-        btnVadFast = makeCompactButton("Phim nhanh (≤8s)", COLOR_CHIP_ACTIVE, Color.WHITE);
-        btnVadNormal = makeCompactButton("Bình thường (≤12s)", COLOR_CHIP_INACTIVE, COLOR_TEXT_MAIN);
-        btnVadFast.setOnClickListener(v -> selectVad(SpeechPipeline.VadPreset.FAST_MOVIE));
-        btnVadNormal.setOnClickListener(v -> selectVad(SpeechPipeline.VadPreset.NORMAL));
-
-        LinearLayout.LayoutParams chipLp1 = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        chipLp1.rightMargin = dp(6);
-        LinearLayout.LayoutParams chipLp2 = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        vadRow.addView(btnVadFast, chipLp1);
-        vadRow.addView(btnVadNormal, chipLp2);
-        root.addView(vadRow, vadRowLp);
-
-        // 3. Hàng nút điều khiển: Bắt đầu / Dừng / Xuất / Xóa
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams btnRowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnRowLp.bottomMargin = dp(8);
-
-        btnStart = makeCompactButton("Bắt đầu", COLOR_PRIMARY, Color.WHITE);
-        btnStop = makeCompactButton("Dừng", COLOR_CHIP_INACTIVE, COLOR_TEXT_MAIN);
-        btnExport = makeCompactButton("Xuất", COLOR_CHIP_INACTIVE, COLOR_TEXT_MAIN);
-        btnClear = makeCompactButton("Xóa", COLOR_CHIP_INACTIVE, COLOR_TEXT_MAIN);
-
-        btnStart.setOnClickListener(v -> startFlow());
-        btnStop.setOnClickListener(v -> stopService(new Intent(this, CaptureService.class)));
-        btnExport.setOnClickListener(v -> showExportDialog());
-        btnClear.setOnClickListener(v -> {
-            CaptureService.clearEntries();
-            updateUi();
-        });
-
-        LinearLayout.LayoutParams pStart = new LinearLayout.LayoutParams(0, dp(40), 1.4f);
-        pStart.rightMargin = dp(6);
-        LinearLayout.LayoutParams pStop = new LinearLayout.LayoutParams(0, dp(40), 1.0f);
-        pStop.rightMargin = dp(6);
-        LinearLayout.LayoutParams pExport = new LinearLayout.LayoutParams(0, dp(40), 0.9f);
-        pExport.rightMargin = dp(6);
-        LinearLayout.LayoutParams pClear = new LinearLayout.LayoutParams(0, dp(40), 0.8f);
-
-        btnRow.addView(btnStart, pStart);
-        btnRow.addView(btnStop, pStop);
-        btnRow.addView(btnExport, pExport);
-        btnRow.addView(btnClear, pClear);
-        root.addView(btnRow, btnRowLp);
-
-        // 4. Hộp trạng thái chính
-        statusView = new TextView(this);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        statusView.setTextColor(COLOR_TEXT_MAIN);
-        statusView.setPadding(dp(10), dp(7), dp(10), dp(7));
-        statusView.setBackground(roundBg(COLOR_CARD, 8, COLOR_CARD_BORDER));
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        statusLp.bottomMargin = dp(4);
-        root.addView(statusView, statusLp);
-
-        // 5. Dòng trạng thái ML Kit + thông số
-        statsView = new TextView(this);
-        statsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        statsView.setTextColor(COLOR_TEXT_SUB);
-        statsView.setPadding(dp(2), 0, dp(2), dp(2));
-        root.addView(statsView);
-
-        translateStatusView = new TextView(this);
-        translateStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        translateStatusView.setTextColor(COLOR_PINYIN);
-        translateStatusView.setPadding(dp(2), 0, dp(2), dp(6));
-        root.addView(translateStatusView);
-
-        // 6. Danh sách phụ đề
-        scrollView = new ScrollView(this);
-        scrollView.setFillViewport(true);
-        scrollView.getViewTreeObserver().addOnScrollChangedListener(() -> {
-            View child = scrollView.getChildAt(0);
-            if (child == null) return;
-            int diff = child.getBottom() - (scrollView.getHeight() + scrollView.getScrollY());
-            userScrolledUp = diff > dp(60);
-        });
-
-        listContainer = new LinearLayout(this);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        listContainer.setPadding(0, 0, 0, dp(16));
-
-        emptyHintView = new TextView(this);
-        emptyHintView.setText("Chưa có câu phụ đề nào.\nBấm \"Bắt đầu\" cùng lúc với video trên Cốc Cốc để mốc giờ 00:00 đồng bộ.\n\nBạn có thể bấm \"Cài đặt\" để nhập Gemini API key khi muốn dịch lại câu khó.");
-        emptyHintView.setTextColor(COLOR_TEXT_SUB);
-        emptyHintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        emptyHintView.setGravity(Gravity.CENTER);
-        emptyHintView.setPadding(dp(20), dp(40), dp(20), dp(40));
-        listContainer.addView(emptyHintView);
-
-        scrollView.addView(listContainer);
-        root.addView(scrollView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        setContentView(root);
-        refreshVadButtons();
-    }
-
-    private void selectVad(SpeechPipeline.VadPreset preset) {
-        if (CaptureService.isRunning) return;
-        selectedVad = preset;
-        prefs.edit().putString(PREF_VAD_PRESET, preset.name()).apply();
-        refreshVadButtons();
-    }
-
-    private void refreshVadButtons() {
-        boolean running = CaptureService.isRunning;
-        boolean fast = selectedVad == SpeechPipeline.VadPreset.FAST_MOVIE;
-
-        btnVadFast.setBackground(roundBg(fast ? COLOR_CHIP_ACTIVE : COLOR_CHIP_INACTIVE, 8, 0));
-        btnVadFast.setTextColor(fast ? Color.WHITE : COLOR_TEXT_MAIN);
-        btnVadNormal.setBackground(roundBg(!fast ? COLOR_CHIP_ACTIVE : COLOR_CHIP_INACTIVE, 8, 0));
-        btnVadNormal.setTextColor(!fast ? Color.WHITE : COLOR_TEXT_MAIN);
-
-        btnVadFast.setEnabled(!running);
-        btnVadNormal.setEnabled(!running);
-        btnVadFast.setAlpha(running ? 0.55f : 1f);
-        btnVadNormal.setAlpha(running ? 0.55f : 1f);
-    }
-
-    private void updateUi() {
-        boolean running = CaptureService.isRunning;
-        statusView.setText(CaptureService.status);
-        statusView.setTextColor(CaptureService.isError ? COLOR_ERROR : COLOR_TEXT_MAIN);
-
-        translateStatusView.setText(CaptureService.translateStatus);
-        translateStatusView.setTextColor(CaptureService.translateError ? COLOR_ERROR : COLOR_PINYIN);
-
-        long elapsedMs = (running && CaptureService.sessionStartElapsedMs > 0L)
-                ? Math.max(0L, SystemClock.elapsedRealtime() - CaptureService.sessionStartElapsedMs)
-                : 0L;
-        int count = CaptureService.entries.size();
-        String stats = String.format(Locale.getDefault(),
-                "Giờ: %s  ·  Câu: %d  ·  Mức: %d  ·  Chờ: %d  ·  Bỏ: %d  ·  TB: %d ms",
-                SpeechPipeline.formatElapsed(elapsedMs),
-                count,
-                CaptureService.lastPeak,
-                CaptureService.queueSize,
-                CaptureService.droppedCount,
-                CaptureService.avgProcessMs);
-        statsView.setText(stats);
-
-        if (running != lastRunningState) {
-            lastRunningState = running;
-            btnStart.setEnabled(!running);
-            btnStart.setAlpha(running ? 0.5f : 1f);
-            btnStop.setEnabled(running);
-            btnStop.setAlpha(running ? 1f : 0.55f);
-            btnStop.setBackground(roundBg(running ? COLOR_CHIP_ACTIVE : COLOR_CHIP_INACTIVE, 8, 0));
-            btnStop.setTextColor(running ? Color.WHITE : COLOR_TEXT_MAIN);
-            refreshVadButtons();
-        }
-
-        int ver = CaptureService.dataVersion;
-        if (ver != lastRenderedVersion) {
-            lastRenderedVersion = ver;
-            renderSubtitleList();
-        }
-    }
-
-    private void renderSubtitleList() {
-        List<SubtitleEntry> snapshot;
-        synchronized (CaptureService.entries) {
-            snapshot = new ArrayList<>(CaptureService.entries);
-        }
-
-        listContainer.removeAllViews();
-        if (snapshot.isEmpty()) {
-            listContainer.addView(emptyHintView);
-            return;
-        }
-
-        for (SubtitleEntry e : snapshot) {
-            listContainer.addView(createEntryCard(e));
-        }
-
-        if (!userScrolledUp) {
-            scrollView.post(() -> scrollView.fullScroll(View.FOCUS_DOWN));
-        }
-    }
-
-    private View createEntryCard(SubtitleEntry e) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundBg(COLOR_CARD, 10, COLOR_CARD_BORDER));
-        card.setPadding(dp(11), dp(8), dp(11), dp(9));
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardLp.bottomMargin = dp(7);
-        card.setLayoutParams(cardLp);
-
-        // Dòng metadata + nút Dịch lại bằng Gemini
-        LinearLayout metaRow = new LinearLayout(this);
-        metaRow.setOrientation(LinearLayout.HORIZONTAL);
-        metaRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        String metaText = String.format(Locale.getDefault(),
-                "#%d  ·  %s  ·  dài %.1fs  ·  %d ms",
-                e.index, e.elapsedLabel, e.durationSec, e.processMs);
-        TextView meta = new TextView(this);
-        meta.setText(metaText);
-        meta.setTextColor(COLOR_PINYIN);
-        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        metaRow.addView(meta, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView btnGemini = new TextView(this);
-        if (e.geminiBusy) {
-            btnGemini.setText("Đang dịch…");
-            btnGemini.setEnabled(false);
-        } else if ("Gemini".equals(e.translationSource)) {
-            btnGemini.setText("Gemini ✓");
-        } else {
-            btnGemini.setText("✨ Gemini");
-        }
-        btnGemini.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        btnGemini.setTextColor(COLOR_GEMINI_TEXT);
-        btnGemini.setBackground(roundBg(COLOR_GEMINI_BG, 6, 0));
-        btnGemini.setPadding(dp(8), dp(3), dp(8), dp(3));
-        btnGemini.setOnClickListener(v -> triggerGeminiTranslate(e));
-        metaRow.addView(btnGemini);
-        card.addView(metaRow);
-
-        // Chữ Hán
-        TextView hanziView = new TextView(this);
-        hanziView.setText(e.text);
-        hanziView.setTextColor(COLOR_TEXT_MAIN);
-        hanziView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        hanziView.setTextIsSelectable(true);
-        hanziView.setPadding(0, dp(3), 0, dp(2));
-        card.addView(hanziView);
-
-        // Pinyin
-        if (showPinyin && e.pinyin != null && !e.pinyin.isEmpty()) {
-            TextView pinyinView = new TextView(this);
-            pinyinView.setText(e.pinyin);
-            pinyinView.setTextColor(COLOR_PINYIN);
-            pinyinView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            pinyinView.setTextIsSelectable(true);
-            pinyinView.setPadding(0, 0, 0, dp(2));
-            card.addView(pinyinView);
-        }
-
-        // Bản dịch Việt
-        if (showTranslation) {
-            TextView transView = new TextView(this);
-            if (e.translation == null || e.translation.isEmpty()) {
-                transView.setText("Đang dịch…");
-                transView.setTextColor(COLOR_TEXT_SUB);
-            } else if ("Lỗi".equals(e.translationSource)) {
-                transView.setText(e.translation);
-                transView.setTextColor(COLOR_ERROR);
-            } else {
-                String tag = (e.translationSource != null && !e.translationSource.isEmpty())
-                        ? "[" + e.translationSource + "] "
-                        : "";
-                transView.setText(tag + e.translation);
-                transView.setTextColor(COLOR_TRANS);
-            }
-            transView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            transView.setTextIsSelectable(true);
-            card.addView(transView);
-        }
-
-        return card;
-    }
-
-    private void triggerGeminiTranslate(SubtitleEntry e) {
-        String apiKey = prefs.getString(PREF_GEMINI_KEY, "").trim();
-        if (apiKey.isEmpty()) {
-            Toast.makeText(this, "Hãy nhập Gemini API key trong Cài đặt trước.", Toast.LENGTH_SHORT).show();
-            showSettingsDialog();
-            return;
-        }
-        String model = prefs.getString(PREF_GEMINI_MODEL, TranslationHelper.DEFAULT_GEMINI_MODEL).trim();
-
-        e.geminiBusy = true;
-        CaptureService.dataVersion++;
-        updateUi();
-
-        TranslationHelper.translateWithGemini(apiKey, model, e.text, new TranslationHelper.TranslateCallback() {
-            @Override
-            public void onSuccess(String translatedText, String sourceTag) {
-                e.geminiBusy = false;
-                e.translation = translatedText;
-                e.translationSource = sourceTag;
-                CaptureService.dataVersion++;
-                handler.post(() -> updateUi());
-            }
-
-            @Override
-            public void onError(String vietnameseError) {
-                e.geminiBusy = false;
-                CaptureService.dataVersion++;
-                handler.post(() -> {
-                    Toast.makeText(MainActivity.this, vietnameseError, Toast.LENGTH_LONG).show();
-                    updateUi();
-                });
-            }
-        });
-    }
-
-    private void showSettingsDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(14), dp(20), dp(6));
-
-        TextView keyLbl = new TextView(this);
-        keyLbl.setText("Gemini API key (chỉ lưu trên máy này):");
-        keyLbl.setTextColor(COLOR_TEXT_MAIN);
-        keyLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        box.addView(keyLbl);
-
-        EditText keyInput = new EditText(this);
-        keyInput.setHint("AIza...");
-        keyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        keyInput.setText(prefs.getString(PREF_GEMINI_KEY, ""));
-        box.addView(keyInput);
-
-        TextView modelLbl = new TextView(this);
-        modelLbl.setText("Tên mô hình Gemini:");
-        modelLbl.setTextColor(COLOR_TEXT_MAIN);
-        modelLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        modelLbl.setPadding(0, dp(10), 0, 0);
-        box.addView(modelLbl);
-
-        EditText modelInput = new EditText(this);
-        modelInput.setHint(TranslationHelper.DEFAULT_GEMINI_MODEL);
-        modelInput.setText(prefs.getString(PREF_GEMINI_MODEL, TranslationHelper.DEFAULT_GEMINI_MODEL));
-        box.addView(modelInput);
-
-        CheckBox cbPinyin = new CheckBox(this);
-        cbPinyin.setText("Hiện Pinyin có dấu");
-        cbPinyin.setChecked(showPinyin);
-        cbPinyin.setPadding(0, dp(10), 0, 0);
-        box.addView(cbPinyin);
-
-        CheckBox cbTrans = new CheckBox(this);
-        cbTrans.setText("Hiện bản dịch tiếng Việt");
-        cbTrans.setChecked(showTranslation);
-        box.addView(cbTrans);
-
-        new AlertDialog.Builder(this)
-                .setTitle("Cài đặt")
-                .setView(box)
-                .setPositiveButton("Lưu", (d, w) -> {
-                    String modelVal = modelInput.getText().toString().trim();
-                    if (modelVal.isEmpty()) modelVal = TranslationHelper.DEFAULT_GEMINI_MODEL;
-                    showPinyin = cbPinyin.isChecked();
-                    showTranslation = cbTrans.isChecked();
-                    prefs.edit()
-                            .putString(PREF_GEMINI_KEY, keyInput.getText().toString().trim())
-                            .putString(PREF_GEMINI_MODEL, modelVal)
-                            .putBoolean(PREF_SHOW_PINYIN, showPinyin)
-                            .putBoolean(PREF_SHOW_TRANS, showTranslation)
-                            .apply();
-                    lastRenderedVersion = -1;
-                    updateUi();
-                    Toast.makeText(this, "Đã lưu cài đặt", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Đóng", null)
-                .show();
-    }
-
-    private void showExportDialog() {
-        List<SubtitleEntry> snapshot;
-        synchronized (CaptureService.entries) {
-            snapshot = new ArrayList<>(CaptureService.entries);
-        }
-        if (snapshot.isEmpty()) {
-            Toast.makeText(this, "Chưa có phụ đề để xuất.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        String[] items = new String[]{
-                "Xuất file .srt (có mốc giờ chuẩn SubRip)",
-                "Xuất file .txt (văn bản dễ đọc)"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("Trích xuất phụ đề (" + snapshot.size() + " câu)")
-                .setItems(items, (d, which) -> {
-                    String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date());
-                    if (which == 0) {
-                        pendingExportContent = SubtitleExporter.buildSrt(snapshot, showPinyin, showTranslation);
-                        launchCreateDocument("phude-" + stamp + ".srt", "application/x-subrip");
-                    } else {
-                        pendingExportContent = SubtitleExporter.buildTxt(snapshot, showPinyin, showTranslation);
-                        launchCreateDocument("phude-" + stamp + ".txt", "text/plain");
-                    }
-                })
-                .setNegativeButton("Hủy", null)
-                .show();
-    }
-
-    private void launchCreateDocument(String fileName, String mimeType) {
-        try {
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType(mimeType);
-            intent.putExtra(Intent.EXTRA_TITLE, fileName);
-            startActivityForResult(intent, REQ_EXPORT_DOC);
-        } catch (Throwable t) {
-            Toast.makeText(this, "Không mở được trình lưu file: " + SpeechPipeline.safeMessage(t), Toast.LENGTH_LONG).show();
-        }
-    }
-
-    private void startFlow() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
-            return;
-        }
-        requestProjection();
-    }
-
-    private void requestNotifIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIF);
-        }
-    }
-
-    private void requestProjection() {
-        MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
-        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJECTION);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
-        super.onRequestPermissionsResult(req, perms, res);
-        if (req == REQ_RECORD_AUDIO && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
-            requestProjection();
-        } else if (req == REQ_RECORD_AUDIO) {
-            Toast.makeText(this, "Cần cấp quyền âm thanh để thu tiếng từ Cốc Cốc.", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int req, int code, Intent data) {
-        super.onActivityResult(req, code, data);
-        if (req == REQ_PROJECTION) {
-            if (code == RESULT_OK && data != null) {
-                Intent svc = new Intent(this, CaptureService.class);
-                svc.putExtra("code", code);
-                svc.putExtra("data", data);
-                svc.putExtra(CaptureService.EXTRA_VAD_PRESET, selectedVad.name());
-                startForegroundService(svc);
-            } else {
-                Toast.makeText(this, "Bạn đã hủy cấp quyền thu âm màn hình.", Toast.LENGTH_SHORT).show();
-            }
-        } else if (req == REQ_EXPORT_DOC && code == RESULT_OK && data != null && data.getData() != null) {
-            Uri uri = data.getData();
-            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                if (os != null) {
-                    os.write(pendingExportContent.getBytes(StandardCharsets.UTF_8));
-                    os.flush();
-                    Toast.makeText(this, "Đã xuất file phụ đề thành công!", Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(this, "Lỗi: Không mở được file đích để ghi.", Toast.LENGTH_LONG).show();
-                }
-            } catch (Throwable t) {
-                Toast.makeText(this, "Lỗi khi lưu file: " + SpeechPipeline.safeMessage(t), Toast.LENGTH_LONG).show();
-            } finally {
-                pendingExportContent = "";
-            }
-        }
-    }
-
-    private Button makeCompactButton(String text, int bgColor, int textColor) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setTextColor(textColor);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setBackground(roundBg(bgColor, 8, 0));
-        b.setPadding(dp(8), 0, dp(8), 0);
-        b.setStateListAnimator(null);
-        return b;
-    }
-
-    private GradientDrawable roundBg(int fillColor, int radiusDp, int strokeColor) {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(fillColor);
-        gd.setCornerRadius(dp(radiusDp));
-        if (strokeColor != 0) {
-            gd.setStroke(dp(1), strokeColor);
-        }
-        return gd;
-    }
-
-    private int dp(int v) {
+    private int dp(int value) {
         return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+    }
+
+    private GradientDrawable roundRect(int fill, int radius, int strokeWidth, int strokeColor) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(radius);
+        if (strokeWidth > 0) d.setStroke(strokeWidth, strokeColor);
+        return d;
+    }
+
+    private class SubtitleAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return displayList.size();
+        }
+
+        @Override
+        public SubtitleEntry getItem(int position) {
+            return displayList.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            ViewHolder h;
+            if (convertView == null) {
+                LinearLayout card = new LinearLayout(MainActivity.this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setBackground(roundRect(COLOR_SURFACE, dp(12), dp(1), COLOR_LINE));
+                card.setPadding(dp(14), dp(11), dp(14), dp(11));
+
+                TextView meta = new TextView(MainActivity.this);
+                meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                meta.setTextColor(COLOR_JADE);
+                meta.setTypeface(Typeface.DEFAULT_BOLD);
+
+                TextView hanzi = new TextView(MainActivity.this);
+                hanzi.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+                hanzi.setTextColor(COLOR_INK);
+                hanzi.setLineSpacing(dp(4), 1f);
+                LinearLayout.LayoutParams hanLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                hanLp.topMargin = dp(4);
+
+                card.addView(meta);
+                card.addView(hanzi, hanLp);
+
+                h = new ViewHolder(meta, hanzi);
+                card.setTag(h);
+                convertView = card;
+            } else {
+                h = (ViewHolder) convertView.getTag();
+            }
+
+            SubtitleEntry e = getItem(position);
+            h.meta.setText(String.format(Locale.getDefault(),
+                    "[%s] #%d  ·  %s  ·  dài %.1fs  ·  xử lý %d ms",
+                    e.modelTag, e.index, e.elapsedLabel, e.durationSec, e.processMs));
+            h.hanzi.setText(e.text);
+            return convertView;
+        }
+    }
+
+    private static class ViewHolder {
+        final TextView meta;
+        final TextView hanzi;
+
+        ViewHolder(TextView meta, TextView hanzi) {
+            this.meta = meta;
+            this.hanzi = hanzi;
+        }
     }
 }

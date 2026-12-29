@@ -24,18 +24,17 @@ import java.util.List;
 /**
  * Foreground Service giữ nguyên cơ chế thu âm đã chạy ổn định trên máy thật:
  * MediaProjection + AudioPlaybackCapture, 16 kHz mono PCM16.
- * Chặng 2: SenseVoice int8 + Pinyin + dịch offline Trung -> Việt (ML Kit).
+ * Bổ sung chọn mô hình (SenseVoice / Whisper Base), preset VAD và đồng hồ 00:00.
  */
 public class CaptureService extends Service {
+    public static final String EXTRA_ENGINE = "engine";
     public static final String EXTRA_VAD_PRESET = "vad_preset";
 
-    private static final int MAX_ENTRIES = 600;
+    private static final int MAX_ENTRIES = 500;
     private static final String CHANNEL_ID = "thu";
 
     public static final List<SubtitleEntry> entries = Collections.synchronizedList(new ArrayList<>());
-    public static volatile String status = "Chưa thu. Bấm \"Bắt đầu\" cùng lúc với video để đồng bộ giờ.";
-    public static volatile String translateStatus = "Dịch chính: Edge · Dự phòng offline: ML Kit";
-    public static volatile boolean translateError = false;
+    public static volatile String status = "Chưa thu. Chọn mô hình, bấm \"Bắt đầu\" để đồng bộ với video.";
     public static volatile boolean isError = false;
     public static volatile boolean isRunning = false;
     public static volatile int dataVersion = 0;
@@ -46,12 +45,12 @@ public class CaptureService extends Service {
     public static volatile long lastProcessMs = 0;
     public static volatile long avgProcessMs = 0;
     public static volatile long sessionStartElapsedMs = 0L;
+    public static volatile String activeEngineLabel = SpeechPipeline.Engine.WHISPER_BASE.label;
     public static volatile String activeVadLabel = SpeechPipeline.VadPreset.FAST_MOVIE.label;
 
     private volatile boolean running;
     private MediaProjection projection;
     private SpeechPipeline pipeline;
-    private TranslationHelper translationHelper;
     private Thread captureThread;
 
     @Override
@@ -90,7 +89,7 @@ public class CaptureService extends Service {
 
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "Thu âm và nhận dạng", NotificationManager.IMPORTANCE_LOW));
-        startForeground(1, note("Đang khởi tạo SenseVoice…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        startForeground(1, note("Đang khởi tạo mô hình…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
 
         if (intent == null) {
             setStatus("Lỗi: Không nhận được dữ liệu quyền thu âm màn hình.", true);
@@ -98,17 +97,10 @@ public class CaptureService extends Service {
             return START_NOT_STICKY;
         }
 
+        SpeechPipeline.Engine engine = parseEngine(intent.getStringExtra(EXTRA_ENGINE));
         SpeechPipeline.VadPreset vadPreset = parseVad(intent.getStringExtra(EXTRA_VAD_PRESET));
+        activeEngineLabel = engine.label;
         activeVadLabel = vadPreset.label;
-
-        if (translationHelper == null) {
-            translationHelper = new TranslationHelper();
-        }
-        translationHelper.initOfflineTranslator((msg, err) -> {
-            translateStatus = msg;
-            translateError = err;
-            dataVersion++;
-        });
 
         try {
             int resultCode = intent.getIntExtra("code", 0);
@@ -178,13 +170,23 @@ public class CaptureService extends Service {
             avgProcessMs = 0;
             sessionStartElapsedMs = 0L;
 
-            captureThread = new Thread(() -> runCaptureAndAsr(record, nm, vadPreset), "CaptureAndVadThread");
+            captureThread = new Thread(() -> runCaptureAndAsr(record, nm, engine, vadPreset), "CaptureAndVadThread");
             captureThread.start();
         } catch (Throwable t) {
             setStatus("Lỗi khởi động thu âm: " + SpeechPipeline.safeMessage(t), true);
             stopSelf();
         }
         return START_NOT_STICKY;
+    }
+
+    private SpeechPipeline.Engine parseEngine(String name) {
+        if (name != null) {
+            try {
+                return SpeechPipeline.Engine.valueOf(name);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        return SpeechPipeline.Engine.WHISPER_BASE;
     }
 
     private SpeechPipeline.VadPreset parseVad(String name) {
@@ -197,9 +199,10 @@ public class CaptureService extends Service {
         return SpeechPipeline.VadPreset.FAST_MOVIE;
     }
 
-    private void runCaptureAndAsr(AudioRecord record, NotificationManager nm, SpeechPipeline.VadPreset vadPreset) {
+    private void runCaptureAndAsr(AudioRecord record, NotificationManager nm,
+                                  SpeechPipeline.Engine engine, SpeechPipeline.VadPreset vadPreset) {
         try {
-            pipeline = new SpeechPipeline(getAssets(), vadPreset, new SpeechPipeline.Listener() {
+            pipeline = new SpeechPipeline(getAssets(), engine, vadPreset, new SpeechPipeline.Listener() {
                 @Override
                 public void onStateChanged(String message, boolean error) {
                     setStatus(message, error);
@@ -218,30 +221,7 @@ public class CaptureService extends Service {
                     }
                     dataVersion++;
                     if (running) {
-                        nm.notify(1, note("#" + entry.index + " (" + entry.processMs + " ms): " + entry.text));
-                    }
-
-                    // Dịch Edge (ưu tiên) / ML Kit offline (dự phòng) bất đồng bộ
-                    if (translationHelper != null) {
-                        translationHelper.translateAuto(entry.text, new TranslationHelper.TranslateCallback() {
-                            @Override
-                            public void onSuccess(String translatedText, String sourceTag) {
-                                if (!"Gemini".equals(entry.translationSource)) {
-                                    entry.translation = translatedText;
-                                    entry.translationSource = sourceTag;
-                                    dataVersion++;
-                                }
-                            }
-
-                            @Override
-                            public void onError(String vietnameseError) {
-                                if (!"Gemini".equals(entry.translationSource) && entry.translation.isEmpty()) {
-                                    entry.translation = vietnameseError;
-                                    entry.translationSource = "Lỗi";
-                                    dataVersion++;
-                                }
-                            }
-                        });
+                        nm.notify(1, note("[" + entry.modelTag + "] #" + entry.index + " (" + entry.processMs + " ms): " + entry.text));
                     }
                 }
 
@@ -264,8 +244,8 @@ public class CaptureService extends Service {
             pipeline.setSessionStartElapsedMs(startMs);
 
             record.startRecording();
-            setStatus("Đang nghe · SenseVoice int8 · VAD " + vadPreset.label, false);
-            nm.notify(1, note("Đang nghe…"));
+            setStatus("Đang nghe · " + engine.label + " · VAD " + vadPreset.label, false);
+            nm.notify(1, note("Đang nghe bằng " + engine.label + "…"));
 
             short[] frame = new short[SpeechPipeline.VAD_WINDOW_SIZE];
             long lastNotifyMs = 0;
@@ -343,10 +323,6 @@ public class CaptureService extends Service {
             } catch (InterruptedException ignored) {
             }
             captureThread = null;
-        }
-        if (translationHelper != null) {
-            translationHelper.close();
-            translationHelper = null;
         }
         super.onDestroy();
     }
